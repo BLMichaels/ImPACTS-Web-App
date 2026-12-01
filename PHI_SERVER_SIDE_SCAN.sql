@@ -111,11 +111,28 @@ BEGIN
     RETURN 'health_plan_id';
   END IF;
 
-  -- Explicit patient / infant / neonate + person-like name
+  -- Individual names: do not require the word "patient"
   IF t ~* '\y(?:patient|pt\.?)(?:''s)?\s+(?:named\s+|name\s*[:-]\s*)?[A-Z][a-z]{1,20}(?:\s+[A-Z][a-z]{1,20}){1,2}\y' THEN
     RETURN 'patient_name';
   END IF;
-  IF t ~* '\y(?:infant|neonate)\s+(?:named\s+)?[A-Z][a-z]{1,20}(?:\s+[A-Z][a-z]{1,20}){1,2}\y' THEN
+  IF t ~* '\y(?:infant|neonate|toddler|child|boy|girl)\s+(?:named\s+)?[A-Z][a-z]{1,20}(?:\s+[A-Z][a-z]{1,20}){1,2}\y' THEN
+    RETURN 'patient_name';
+  END IF;
+  IF t ~* '\y(?:mother|father|parent|guardian|caretaker|caregiver)\s+(?:named\s+)?[A-Z][a-z]{1,20}(?:\s+[A-Z][a-z]{1,20}){1,2}\y' THEN
+    RETURN 'patient_name';
+  END IF;
+  -- Age adjacent to a person-like name
+  IF t ~* '\y[A-Z][a-z]{1,20}(?:\s+[A-Z][a-z]{1,20}){1,2}\s*,?\s*\d{1,2}\s*(?:y/?o|years?\s*old)\y' THEN
+    RETURN 'patient_name';
+  END IF;
+  IF t ~* '\y\d{1,2}\s*(?:y/?o|years?\s*old)\s+[A-Z][a-z]{1,20}(?:\s+[A-Z][a-z]{1,20}){1,2}\y' THEN
+    RETURN 'patient_name';
+  END IF;
+  -- Bare First Last near clinical cues (still high-only on server)
+  IF t ~* '\y[A-Z][a-z]{1,20}\s+[A-Z][a-z]{1,20}\y'
+     AND t ~* '\y(?:admitted|diagnosed|discharged|bronchiolitis|rsv|presented\s+with|history\s+of|chief\s+complaint|seizure|overdose)\y'
+     AND t !~* '\y(?:talk\s+to|speak\s+(?:to|with)|meet(?:ing)?\s+with|assign(?:ed)?\s+to|follow[\s-]?up\s+with|reach\s+out\s+to|completed\s+with|trained\s+(?:with|by)|led\s+by)\y'
+  THEN
     RETURN 'patient_name';
   END IF;
 

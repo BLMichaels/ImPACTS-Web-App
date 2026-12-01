@@ -192,19 +192,93 @@ const NAME_STOPWORDS = new Set([
   'policies',
   'procedure',
   'procedures',
+  'protocol',
+  'protocols',
+  'guideline',
+  'guidelines',
   'team',
   'staff',
   'mentor',
   'manager',
   'pecc',
+  'impacts',
+  'simbox',
+  'simulation',
+  'session',
+  'sessions',
+  'training',
+  'trained',
+  'completed',
+  'reviewed',
+  'update',
+  'updates',
+  'updated',
+  'department',
+  'hospital',
+  'system',
+  'program',
+  'project',
+  'quality',
+  'improvement',
+  'assessment',
+  'checklist',
+  'resource',
+  'resources',
+  'equipment',
+  'cart',
+  'airway',
+  'resuscitation',
+  'seizure',
+  'asthma',
+  'sepsis',
+  'cardiac',
+  'respiratory',
+  'critical',
+  'illness',
+  'injury',
+  'support',
+  'advanced',
+  'basic',
+  'life',
+  'support',
+  'monday',
+  'tuesday',
+  'wednesday',
+  'thursday',
+  'friday',
+  'saturday',
+  'sunday',
+  'january',
+  'february',
+  'march',
+  'april',
+  'may',
+  'june',
+  'july',
+  'august',
+  'september',
+  'october',
+  'november',
+  'december',
+  'north',
+  'south',
+  'east',
+  'west',
+  'new',
+  'haven',
+  'yale',
 ]);
 
 /**
  * Staff-collaboration phrasing — person names here are expected (gap owners, colleagues).
- * Do not treat nearby Title-Case names as patient PHI solely because "patient" appears elsewhere.
+ * Nearby Title-Case names in these clauses are not treated as patient PHI.
  */
 const STAFF_NAME_CONTEXT_RE =
-  /\b(?:talk\s+to|speak\s+(?:to|with)|spoke\s+with|meet\s+with|meeting\s+with|assign(?:ed)?\s+to|follow[\s-]?up\s+with|reach\s+out\s+to|email|call|ask|notify|cc|owner|assignee|contact)\b/i;
+  /\b(?:talk\s+to|speak\s+(?:to|with)|spoke\s+with|meet(?:ing)?\s+with|assign(?:ed)?\s+to|follow[\s-]?up\s+with|reach\s+out\s+to|email|call|ask|notify|cc|owner|assignee|contact|completed\s+with|trained\s+(?:with|by)|led\s+by|facilitated\s+by|presented\s+by|taught\s+by|reviewed\s+by|owned\s+by|champion(?:ed)?\s+by|coached\s+by|supervised\s+by|reported\s+(?:to|by))\b/i;
+
+/** Clinical / individual cues that raise a bare name from medium → high (no "patient" required). */
+const CLINICAL_NAME_CONTEXT_RE =
+  /\b(?:admitted|admission|diagnosed|diagnosis|treated|treatment|presented\s+with|complain(?:ed|s|ing)|discharged|discharge|history\s+of|hx\s+of|chief\s+complaint|\bcc\b|allerg(?:y|ies)|medication|dose|mrn|chart|room\s+#?\d|bed\s+#?\d|y\/o|years?\s*old|infant|neonate|toddler|child|boy|girl|mother|father|guardian|caretaker|caregiver|case\s+study|case\s+of|bronchiolitis|rsv|seizure|overdose|ingested|febrile|hypox)\b/i;
 
 const APP_URL_ALLOWLIST = [
   'peccsupporttool.com',
@@ -267,19 +341,41 @@ function maxSeverityOf(findings: PhiFinding[]): PhiSeverity {
   return 'none';
 }
 
+function isNameToken(part: string): boolean {
+  const p = String(part || '').trim();
+  if (!p) return false;
+  // Middle initial: "A" or "A."
+  if (/^[A-Z]\.?$/.test(p)) return true;
+  if (!/^[A-Z][a-z]{1,20}(?:['-][A-Z]?[a-z]{1,20})?$/.test(p)) return false;
+  return !NAME_STOPWORDS.has(p.toLowerCase());
+}
+
 function isLikelyPersonName(candidate: string): boolean {
   const parts = String(candidate || '')
     .trim()
     .split(/\s+/)
     .filter(Boolean);
-  if (parts.length < 2) return false;
-  return parts.every((p) => !NAME_STOPWORDS.has(p.toLowerCase()));
+  if (parts.length < 2 || parts.length > 3) return false;
+  // Need at least two non-initial tokens that look like name words
+  const nonInitials = parts.filter((p) => !/^[A-Z]\.?$/.test(p));
+  if (nonInitials.length < 2) return false;
+  return parts.every(isNameToken);
+}
+
+function windowAround(raw: string, index: number, length: number, pad = 48): string {
+  const start = Math.max(0, index - pad);
+  const end = Math.min(raw.length, index + length + pad);
+  return raw.slice(start, end);
+}
+
+function isStaffNameWindow(window: string): boolean {
+  return STAFF_NAME_CONTEXT_RE.test(window);
 }
 
 /**
  * Scan a single free-text string for likely HIPAA identifiers.
- * Staff names (gap owners, "talk to Jane Doe about policy") are allowed;
- * only patient-context names are flagged.
+ * Staff names (gap owners, "talk to Jane Doe about policy") are allowed.
+ * Person-like names are flagged even without the word "patient".
  */
 export function scanTextForPhi(text: string | null | undefined): PhiScanResult {
   const raw = String(text ?? '');
@@ -387,35 +483,85 @@ export function scanTextForPhi(text: string | null | undefined): PhiScanResult {
     });
   }
 
-  // 1 — patient names only (staff names like gap owners / "talk to John Smith" are allowed)
-  const patientNamePatterns: RegExp[] = [
-    /\b(?:patient|pt\.?)(?:'s)?\s+(?:named\s+|name\s*[:-]\s*)([A-Z][a-z]{1,20}(?:\s+[A-Z][a-z]{1,20}){1,2})\b/g,
-    /\b(?:the\s+)?(?:patient|pt\.?)\s+([A-Z][a-z]{1,20}(?:\s+[A-Z][a-z]{1,20}){1,2})\b/g,
-    /\b(?:infant|neonate)\s+(?:named\s+)?([A-Z][a-z]{1,20}(?:\s+[A-Z][a-z]{1,20}){1,2})\b/g,
+  // 1 — Names: do NOT require the word "patient".
+  // Explicit clinical labels → high; bare person-like Title-Case names → medium (or high with clinical cues).
+  // Staff collaboration phrasing ("talk to", "assign to", "meet with", …) remains allowed.
+  const labeledNamePatterns: Array<{ re: RegExp; severity: 'high' }> = [
+    {
+      re: /\b(?:patient|pt\.?)(?:'s)?\s+(?:named\s+|name\s*[:-]\s*)([A-Z][a-z]{1,20}(?:\s+[A-Z]\.?)?(?:\s+[A-Z][a-z]{1,20}){1,2})\b/g,
+      severity: 'high',
+    },
+    {
+      re: /\b(?:the\s+)?(?:patient|pt\.?)\s+([A-Z][a-z]{1,20}(?:\s+[A-Z]\.?)?(?:\s+[A-Z][a-z]{1,20}){1,2})\b/g,
+      severity: 'high',
+    },
+    {
+      re: /\b(?:infant|neonate|toddler|child|boy|girl)\s+(?:named\s+)?([A-Z][a-z]{1,20}(?:\s+[A-Z]\.?)?(?:\s+[A-Z][a-z]{1,20}){1,2})\b/g,
+      severity: 'high',
+    },
+    {
+      re: /\b(?:mother|father|parent|guardian|caretaker|caregiver)\s+(?:named\s+)?([A-Z][a-z]{1,20}(?:\s+[A-Z]\.?)?(?:\s+[A-Z][a-z]{1,20}){1,2})\b/g,
+      severity: 'high',
+    },
+    // Age adjacent to a name (either side)
+    {
+      re: /\b([A-Z][a-z]{1,20}(?:\s+[A-Z]\.?)?(?:\s+[A-Z][a-z]{1,20}){1,2})\s*,?\s*\d{1,2}\s*(?:y\/o|yo|years?\s*old)\b/g,
+      severity: 'high',
+    },
+    {
+      re: /\b\d{1,2}\s*(?:y\/o|yo|years?\s*old)\s+([A-Z][a-z]{1,20}(?:\s+[A-Z]\.?)?(?:\s+[A-Z][a-z]{1,20}){1,2})\b/g,
+      severity: 'high',
+    },
   ];
-  for (const re of patientNamePatterns) {
+  for (const { re, severity } of labeledNamePatterns) {
     re.lastIndex = 0;
     while ((m = re.exec(raw)) !== null) {
       const candidate = m[1];
       if (!isLikelyPersonName(candidate)) continue;
-      // Ignore when the hit is clearly staff collaboration phrasing in the same clause.
-      const windowStart = Math.max(0, m.index - 40);
-      const window = raw.slice(windowStart, m.index + m[0].length + 10);
-      if (STAFF_NAME_CONTEXT_RE.test(window) && !/\b(?:patient|pt\.?|infant|neonate)\b/i.test(window)) {
+      const window = windowAround(raw, m.index, m[0].length);
+      if (isStaffNameWindow(window) && !/\b(?:patient|pt\.?|infant|neonate|toddler|child|boy|girl|mother|father|y\/o|years?\s*old)\b/i.test(window)) {
         continue;
       }
       pushFinding(findings, seen, {
         identifierNumber: 1,
         category: HIPAA_18_CATEGORIES[1],
-        severity: 'high',
+        severity,
         matchPreview: redactPreview(candidate),
-        message: 'Possible patient name in clinical context (staff names in assignments are allowed).',
+        message: 'Possible individual name in clinical or age context (staff names in assignments are allowed).',
       });
     }
   }
 
-  // 3 medium — full date near patient/age words (not near staff assignment language alone)
-  if (/\b(?:patient|pt\.?|years?\s*old|y\/o)\b/i.test(raw) && !STAFF_NAME_CONTEXT_RE.test(raw)) {
+  // Bare Title-Case person names (First Last / First M Last) — no "patient" required
+  const bareNameRe =
+    /\b([A-Z][a-z]{1,20}(?:\s+[A-Z]\.?)?(?:\s+[A-Z][a-z]{1,20}){1,2})\b/g;
+  while ((m = bareNameRe.exec(raw)) !== null) {
+    const candidate = m[1];
+    if (!isLikelyPersonName(candidate)) continue;
+    const window = windowAround(raw, m.index, m[0].length);
+    if (isStaffNameWindow(window)) continue;
+    // Already captured as high via labeled patterns
+    if (findings.some((f) => f.identifierNumber === 1 && f.matchPreview === redactPreview(candidate))) {
+      continue;
+    }
+    const severity: 'medium' | 'high' = CLINICAL_NAME_CONTEXT_RE.test(raw) ? 'high' : 'medium';
+    pushFinding(findings, seen, {
+      identifierNumber: 1,
+      category: HIPAA_18_CATEGORIES[1],
+      severity,
+      matchPreview: redactPreview(candidate),
+      message:
+        severity === 'high'
+          ? 'Possible individual name near clinical context (staff names in assignments are allowed).'
+          : 'Possible individual name in free text (staff names in assignments are allowed). Confirm this is not a real patient.',
+    });
+  }
+
+  // 3 medium — full date near age / individual cues (no "patient" required)
+  if (
+    /\b(?:years?\s*old|y\/o|infant|neonate|toddler|child|admitted|discharged|diagnosed|dob)\b/i.test(raw) &&
+    !STAFF_NAME_CONTEXT_RE.test(raw)
+  ) {
     const dateNear = raw.match(/\b(\d{1,2}[/-]\d{1,2}[/-]\d{2,4})\b/);
     if (dateNear && !findings.some((f) => f.identifierNumber === 3 && f.severity === 'high')) {
       pushFinding(findings, seen, {
@@ -423,7 +569,7 @@ export function scanTextForPhi(text: string | null | undefined): PhiScanResult {
         category: HIPAA_18_CATEGORIES[3],
         severity: 'medium',
         matchPreview: redactPreview(dateNear[1]),
-        message: 'Date near patient/age context may identify an individual.',
+        message: 'Date near age/clinical context may identify an individual.',
       });
     }
   }

@@ -32,10 +32,29 @@ function assert(cond: boolean, msg: string) {
   assert(r.maxSeverity === 'high', 'MRN should be high');
 }
 
-// High: patient name
+// High: patient name (explicit label)
 {
   const r = scanTextForPhi('The patient John Smith arrived for simulation.');
   assert(r.maxSeverity === 'high', 'patient + name should be high');
+}
+
+// Names without the word "patient"
+{
+  const r = scanTextForPhi('John Smith arrived for simulation debrief.');
+  assert(r.findings.some((f) => f.identifierNumber === 1), 'bare First Last should flag without patient');
+  assert(r.maxSeverity === 'medium' || r.maxSeverity === 'high', 'bare name at least medium');
+}
+{
+  const r = scanTextForPhi('Emily Chen had bronchiolitis during the case review.');
+  assert(r.maxSeverity === 'high', 'name + clinical cue should be high without patient');
+}
+{
+  const r = scanTextForPhi('4 y/o Ava Martinez presented with wheezing.');
+  assert(r.maxSeverity === 'high', 'age + name should be high without patient');
+}
+{
+  const r = scanTextForPhi('Child Noah Patel was transferred after the drill.');
+  assert(r.maxSeverity === 'high', 'child + name should be high');
 }
 
 // Staff names allowed

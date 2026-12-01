@@ -290,7 +290,7 @@ export function previewPhiHash(text: string): string {
 
 /** Simple banner line for pages. */
 export const PHI_SCAN_HINT =
-  'Free-text is screened for common HIPAA identifiers (SSN, MRN, patient names, etc.). High-risk matches are blocked; uncertain matches require confirmation.';
+  'Free-text is screened for common HIPAA identifiers (SSN, MRN, person names, etc.). Names do not need the word “patient” to be flagged. High-risk matches are blocked; uncertain matches require confirmation.';
 
 /** Shown near file uploads — content inside files/images is not OCR-scanned. */
 export const PHI_UPLOAD_HINT =
